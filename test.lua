@@ -1,6 +1,6 @@
 -- Offline fixtures. No network or personal credentials needed.
 local calls,logs,mode={},{},"default"
-local settings={wiki=true,news=true,ddg=false}
+local settings={wiki=true,news=true,ddg=false,freeserp=false,mwmbl=false}
 local now,storage=1797087600000,{}
 local html=[[<a class="result__a">Title</a><a class="result__url">example.org</a><a class="result__snippet">Found</a>]]
 local feed=[[<rss><item><title>A &amp; B - Example</title><pubDate>Sat, 12 Dec 2026 13:32:13 GMT</pubDate><source>Example</source></item></rss>]]
@@ -80,4 +80,66 @@ assert(run({query="test"}):find("Found") and #calls==before)
 now=now+895000
 mode="success"
 assert(run({query="test"}):find("Found") and #calls==before+1)
+local fetch,decode=jarvis.fetch,jarvis.json.decode
+local responses={["freeserp.ai"]="free",["api.mwmbl.org"]="mwmbl"}
+jarvis.fetch=function(url,opts)
+  local body=responses[url:match("^https://([^/]+)")]
+  if not body then return fetch(url,opts) end
+  calls[#calls+1]=url
+  if body==429 then return {status=429,ok=false} end
+  return {status=200,ok=true,body=body}
+end
+jarvis.json.decode=function(body)
+  if body=="empty" then return {results={}} end
+  if body=="free" or body=="mwmbl" then
+    local row={url="https://example.org/path",title="Test"}
+    row[body=="free" and "snippet" or "content"]="<b>"..body.."</b>"
+    return {results={false,{},row,row}}
+  end
+  return decode(body)
+end
+settings.freeserp,settings.mwmbl,settings.news=nil,nil,true
+calls={}
+out=run({query="A & B"})
+assert(out:find("example.org free") and #calls==1 and calls[1]:find("freeserp.ai/api.php?index=web&size=4&q=A%20%26%20B",1,true))
+assert(run({query="A & B"})==out and #calls==1)
+settings.freeserp=false
+assert(run({query="A & B"}):find("example.org mwmbl") and #calls==2)
+assert(calls[2]:find("api.mwmbl.org/api/v2/search/?q=",1,true))
+settings.freeserp=true
+now=now+5000
+responses["freeserp.ai"],responses["api.mwmbl.org"]=429,"empty"
+assert(run({query="fallback"}):find("Found") and #calls==5)
+now=now+999
+assert(run({query="limited"}):find("1935") and #calls==7)
+now=now+1
+responses["api.mwmbl.org"]="mwmbl"
+assert(run({query="retry"}):find("example.org mwmbl") and #calls==8)
+now=now+300000
+responses["freeserp.ai"]="invalid"
+assert(run({query="invalid"}):find("example.org mwmbl") and #calls==10)
+assert(run({query="A & B",kind="news"}):find("A & B") and #calls==11)
+settings.priority="Википедия"
+calls={}
+assert(run({query="A & B"}):find("1935") and #calls==1 and calls[1]:find("wikipedia",1,true))
+assert(run({query="test",kind="news"}):find("A & B") and #calls==2)
+settings.priority="Google Новости"
+assert(run({query="test"}):find("A & B") and #calls==3)
+now=now+5000
+responses["freeserp.ai"]="free"
+settings.priority="Mwmbl"
+assert(run({query="A & B"}):find("example.org mwmbl") and #calls==4)
+settings.priority="DuckDuckGo"
+assert(run({query="A & B"}):find("Found") and #calls==5)
+settings.priority="Википедия"
+settings.wiki=false
+assert(run({query="disabled"}):find("example.org free") and #calls==6)
+settings.wiki=true
+now=now+5000
+jarvis.json.decode=function(body)
+  if body=="wiki" then return {pages={}} end
+  return decode(body)
+end
+settings.freeserp,settings.mwmbl,settings.ddg=false,false,false
+assert(run({query="empty"}):find("A & B") and #calls==8)
 print("OK")

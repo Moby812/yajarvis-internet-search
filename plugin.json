@@ -1,7 +1,7 @@
 {
   "id": "internet-search",
   "name": "Поиск в интернете",
-  "version": "0.3.3",
+  "version": "0.4.1",
   "description": "Поиск по теме вопроса без регистрации и ключей. Джарвис получает выдержки и сам формулирует ответ.",
   "kind": "lua",
   "main": "main.lua",
@@ -14,6 +14,8 @@
     "storage"
   ],
   "network_allow": [
+    "freeserp.ai",
+    "api.mwmbl.org",
     "html.duckduckgo.com",
     "news.google.com",
     "ru.wikipedia.org",
@@ -24,9 +26,31 @@
   ],
   "settings": [
     {
+      "key": "priority",
+      "type": "select",
+      "label": "Приоритетный поиск в",
+      "default": "FreeSerp",
+      "options": ["FreeSerp", "Mwmbl", "DuckDuckGo", "Википедия", "Google Новости"],
+      "hint": "Первый источник общего поиска. Отключённые источники пропускаются. Для новостей и запросов за период используются только Google Новости."
+    },
+    {
+      "key": "freeserp",
+      "type": "bool",
+      "default": true,
+      "label": "FreeSerp",
+      "hint": "Общий поиск по сайтам."
+    },
+    {
+      "key": "mwmbl",
+      "type": "bool",
+      "default": true,
+      "label": "Mwmbl",
+      "hint": "Поиск по сайтам."
+    },
+    {
       "key": "wiki",
       "type": "bool",
-      "label": "Резервный поиск в Википедии",
+      "label": "Википедия",
       "default": true,
       "hint": "Резервная справка из русской и английской Википедии."
     },
@@ -35,7 +59,7 @@
       "type": "bool",
       "default": true,
       "label": "Общий поиск DuckDuckGo",
-      "hint": "Основной поиск по сайтам. При CAPTCHA плагин временно переключается на резервные источники."
+      "hint": "Поиск по сайтам. При CAPTCHA плагин временно переключается на резервные источники."
     },
     {
       "key": "news",

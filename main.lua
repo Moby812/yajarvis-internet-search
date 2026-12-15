@@ -53,14 +53,15 @@ end
 
 local function get(url)
   local host=url:match("^https://([^/]+)/")
-  local name=({[ddgHost]="DDG",["news.google.com"]="News"})[host] or "Wiki "..host:sub(1,2)
+  local name=({[ddgHost]="DDG",["freeserp.ai"]="FreeSerp",["api.mwmbl.org"]="Mwmbl",["news.google.com"]="News"})[host] or "Wiki "..host:sub(1,2)
   local function log(msg) jarvis.log("[search] "..name.." "..msg) end
   if jarvis.now()<(pauses[host] or 0) then log("paused") return end
-  if host==ddgHost then pauses[host]=jarvis.now()+5000 end
+  local interval=({DDG=5000,Mwmbl=1000,FreeSerp=500})[name]
+  if interval then pauses[host]=jarvis.now()+interval end
   local opts={timeout_ms=3200,headers={
-    ["User-Agent"]="YaJarvisInternetSearch/0.3.3 (https://github.com/Moby812/yajarvis-internet-search)"
+    ["User-Agent"]="YaJarvisInternetSearch/0.4.1 (https://github.com/Moby812/yajarvis-internet-search)"
   }}
-  if name:find("Wiki",1,true) then opts.headers.Accept="application/json" end
+  if name~="News" and name~="DDG" then opts.headers.Accept="application/json" end
   local ok,r=pcall(jarvis.fetch,url,opts)
   if not ok then
     for _,s in ipairs({"таймаут","timeout","нет соединения","network_allow",
@@ -88,14 +89,7 @@ local function get(url)
   if r.ok then return body end
 end
 
-local cache={}
-local function web(q)
-  local now=jarvis.now()
-  for i=#cache,1,-1 do
-    local entry=cache[i]
-    if entry.expires<=now then table.remove(cache,i)
-    elseif entry.query==q then return entry.items end
-  end
+local function duckduckgo(q)
   local html=get("https://"..ddgHost.."/html/?kl=ru-ru&q="..q)
   local items,seen={},{}
   if not html then return items end
@@ -113,13 +107,68 @@ local function web(q)
     end
     pos=nextpos
   end
-  if #items>0 then
-    if level>0 then setLevel(0) end
-    if #cache>=32 then table.remove(cache,1) end
-    cache[#cache+1]={query=q,items=items,expires=jarvis.now()+900000}
-  end
-  jarvis.log("[search] DDG results="..#items)
+  if #items>0 and level>0 then setLevel(0) end
   return items
+end
+
+local function jsonSearch(url,field)
+  local raw=get(url)
+  if not raw then return {} end
+  local ok,data=pcall(jarvis.json.decode,raw)
+  if not ok or type(data)~="table" or data.ok==false or type(data.results)~="table" then return {} end
+  local items,seen={},{}
+  for _,row in ipairs(data.results) do
+    if type(row)=="table" and type(row.url)=="string" then
+      local site=row.url:match("^https?://([%w%.%-]+)")
+      local title=clean(row.title,120)
+      local excerpt=clean(row[field],340)
+      if site and title~="" and excerpt~="" and not seen[excerpt] then
+        seen[excerpt]=true
+        items[#items+1]={title=title,source=clip(site,110),excerpt=excerpt}
+        if #items==4 then break end
+      end
+    end
+  end
+  return items
+end
+
+local providers={
+  {key="freeserp",name="FreeSerp",search=function(q)
+    return jsonSearch("https://freeserp.ai/api.php?index=web&size=4&q="..q,"snippet")
+  end},
+  {key="mwmbl",name="Mwmbl",search=function(q)
+    return jsonSearch("https://api.mwmbl.org/api/v2/search/?q="..q,"content")
+  end},
+  {key="ddg",name="DuckDuckGo",search=duckduckgo}
+}
+
+local cache={}
+local function web(q,priority)
+  local now=jarvis.now()
+  for i=#cache,1,-1 do
+    local entry=cache[i]
+    if entry.expires<=now then table.remove(cache,i)
+    elseif entry.query==q and entry.priority==priority and jarvis.settings[entry.provider.key]~=false then
+      return entry.provider.name,entry.items
+    end
+  end
+  local order={}
+  for _,provider in ipairs(providers) do
+    if provider.name==priority then table.insert(order,1,provider)
+    else order[#order+1]=provider end
+  end
+  for _,provider in ipairs(order) do
+    if jarvis.settings[provider.key]~=false then
+      local items=provider.search(q)
+      jarvis.log("[search] "..provider.name.." results="..#items)
+      if #items>0 then
+        if #cache>=32 then table.remove(cache,1) end
+        cache[#cache+1]={query=q,priority=priority,items=items,provider=provider,expires=jarvis.now()+900000}
+        return provider.name,items
+      end
+    end
+  end
+  return nil,{}
 end
 
 local months={Jan="01",Feb="02",Mar="03",Apr="04",May="05",Jun="06",
@@ -243,10 +292,27 @@ local function search(a)
     via[#via+1]=label
     for i=1,math.min(limit,#rows) do items[#items+1]=rows[i] end
   end
-  if not days and jarvis.settings.ddg~=false then append("DuckDuckGo",web(q),4) end
-  if #items==0 then
-    if not days and jarvis.settings.wiki~=false then append("Wiki",wiki(q,text),2) end
+  local priority=jarvis.settings.priority or "FreeSerp"
+  local wikiFirst=priority=="Википедия"
+  local newsFirst=priority=="Google Новости"
+  local function addWiki()
+    if jarvis.settings.wiki~=false then append("Wiki",wiki(q,text),2) end
+  end
+  local function addNews()
     if jarvis.settings.news~=false then append("Google Новости",news(q,days),3) end
+  end
+  if days then
+    addNews()
+  else
+    if wikiFirst then addWiki() elseif newsFirst then addNews() end
+    if #items==0 then
+      local label,rows=web(q,priority)
+      append(label,rows,4)
+    end
+    if #items==0 then
+      if not wikiFirst then addWiki() end
+      if not newsFirst then addNews() end
+    end
   end
   if #items==0 then
     jarvis.status("Нет результатов")
