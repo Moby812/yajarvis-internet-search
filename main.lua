@@ -15,9 +15,18 @@ local function decode(key)
   if code and code>=32 and code<=0x10ffff and (code<0xd800 or code>0xdfff) then return utf8.char(code) end
   return " "
 end
-local function clean(s,n)
-  if type(s)~="string" then return "" end
-  return clip(trim(s:gsub("<[^>]*>",""):gsub("&([#%w]+);",decode):gsub(" "," "):gsub("%c"," ")),n)
+
+local function clean(s, n)
+  if type(s) ~= "string" then
+    return ""
+  end
+
+  return clip(trim(
+    s:gsub("<[^>]*>", "")
+     :gsub("&([#%w]+);", decode)
+     :gsub("\194\160", " ")
+     :gsub("%c", " ")
+  ), n)
 end
 
 local function get(url)

@@ -1,5 +1,18 @@
-../internet-search/.idea/
+# IntelliJ IDEA
+.idea/
 *.iml
+*.iws
+*.ipr
+
+# Build artifacts
 dist/
+build/
+
+# Python
 __pycache__/
+*.pyc
+.venv/
+
+# Operating system
 .DS_Store
+Thumbs.db
