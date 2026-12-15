@@ -1,7 +1,7 @@
 {
   "id": "internet-search",
   "name": "Поиск в интернете",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Поиск по теме вопроса без регистрации и ключей. Джарвис получает выдержки и сам формулирует ответ.",
   "kind": "lua",
   "main": "main.lua",
@@ -10,7 +10,8 @@
   "icon": "search",
   "permissions": [
     "tools",
-    "network"
+    "network",
+    "storage"
   ],
   "network_allow": [
     "html.duckduckgo.com",
@@ -32,9 +33,9 @@
     {
       "key": "ddg",
       "type": "bool",
-      "default": false,
+      "default": true,
       "label": "Общий поиск DuckDuckGo",
-      "hint": "Необязательный поиск по сайтам. DuckDuckGo иногда отвечает CAPTCHA."
+      "hint": "Основной поиск по сайтам. При CAPTCHA плагин временно переключается на резервные источники."
     },
     {
       "key": "news",

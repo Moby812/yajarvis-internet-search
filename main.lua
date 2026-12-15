@@ -30,13 +30,35 @@ local function clean(s, n)
 end
 
 local pauses={}
+local delays={5,30,60,1440} -- minutes
+local ddgHost="html.duckduckgo.com"
+local level=0
+local okState,state=pcall(jarvis.store.get,"ddg_pause")
+if okState and type(state)=="table" and delays[state.level] and type(state.resume)=="number" then
+  level=state.level
+  pauses[ddgHost]=state.resume
+end
+
+local function setLevel(n)
+  level=n
+  local value=nil
+  if n>0 then
+    pauses[ddgHost]=jarvis.now()+delays[n]*60000
+    value={level=n,resume=pauses[ddgHost]}
+  end
+  if not pcall(jarvis.store.set,"ddg_pause",value) then
+    jarvis.log("[search] DDG pause storage error")
+  end
+end
+
 local function get(url)
   local host=url:match("^https://([^/]+)/")
-  local name=({["html.duckduckgo.com"]="DDG",["news.google.com"]="News"})[host] or "Wiki "..host:sub(1,2)
+  local name=({[ddgHost]="DDG",["news.google.com"]="News"})[host] or "Wiki "..host:sub(1,2)
   local function log(msg) jarvis.log("[search] "..name.." "..msg) end
   if jarvis.now()<(pauses[host] or 0) then log("paused") return end
+  if host==ddgHost then pauses[host]=jarvis.now()+5000 end
   local opts={timeout_ms=3200,headers={
-    ["User-Agent"]="YaJarvisInternetSearch/0.3.2 (https://github.com/Moby812/yajarvis-internet-search)"
+    ["User-Agent"]="YaJarvisInternetSearch/0.3.3 (https://github.com/Moby812/yajarvis-internet-search)"
   }}
   if name:find("Wiki",1,true) then opts.headers.Accept="application/json" end
   local ok,r=pcall(jarvis.fetch,url,opts)
@@ -53,7 +75,12 @@ local function get(url)
   local msg="HTTP "..tostring(r.status).." bytes="..#body
   local captcha=name=="DDG" and (body:find("anomaly-modal",1,true) or body:find("challenge-form",1,true))
   if r.status==429 or captcha or (name=="DDG" and r.status==202) then
-    pauses[host]=jarvis.now()+300000
+    if host==ddgHost then
+      setLevel(math.min(level+1,#delays))
+      msg=msg.." delay_min="..delays[level]
+    else
+      pauses[host]=jarvis.now()+300000
+    end
     log(msg..(captcha and " CAPTCHA" or " paused"))
     return
   end
@@ -61,8 +88,15 @@ local function get(url)
   if r.ok then return body end
 end
 
+local cache={}
 local function web(q)
-  local html=get("https://html.duckduckgo.com/html/?kl=ru-ru&q="..q)
+  local now=jarvis.now()
+  for i=#cache,1,-1 do
+    local entry=cache[i]
+    if entry.expires<=now then table.remove(cache,i)
+    elseif entry.query==q then return entry.items end
+  end
+  local html=get("https://"..ddgHost.."/html/?kl=ru-ru&q="..q)
   local items,seen={},{}
   if not html then return items end
   local marker='class="result__a"'
@@ -78,6 +112,11 @@ local function web(q)
       seen[snippet]=true
     end
     pos=nextpos
+  end
+  if #items>0 then
+    if level>0 then setLevel(0) end
+    if #cache>=32 then table.remove(cache,1) end
+    cache[#cache+1]={query=q,items=items,expires=jarvis.now()+900000}
   end
   jarvis.log("[search] DDG results="..#items)
   return items
@@ -204,7 +243,7 @@ local function search(a)
     via[#via+1]=label
     for i=1,math.min(limit,#rows) do items[#items+1]=rows[i] end
   end
-  if not days and jarvis.settings.ddg==true then append("DuckDuckGo",web(q),4) end
+  if not days and jarvis.settings.ddg~=false then append("DuckDuckGo",web(q),4) end
   if #items==0 then
     if not days and jarvis.settings.wiki~=false then append("Wiki",wiki(q,text),2) end
     if jarvis.settings.news~=false then append("Google Новости",news(q,days),3) end

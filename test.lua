@@ -1,9 +1,12 @@
 -- Offline fixtures. No network or personal credentials needed.
 local calls,logs,mode={},{},"default"
 local settings={wiki=true,news=true,ddg=false}
+local now,storage=1797087600000,{}
+local html=[[<a class="result__a">Title</a><a class="result__url">example.org</a><a class="result__snippet">Found</a>]]
 local feed=[[<rss><item><title>A &amp; B - Example</title><pubDate>Sat, 12 Dec 2026 13:32:13 GMT</pubDate><source>Example</source></item></rss>]]
 jarvis={
-  settings=settings, now=function() return 1797087600000 end,
+  settings=settings, now=function() return now end,
+  store={get=function(k) return storage[k] end,set=function(k,v) storage[k]=v end},
   status=function() end, norm=function(s) return s end,
   log=function(msg) logs[#logs+1]=msg end,
   urlencode=function(s) return (s:gsub("[^%w%-_%.~]",function(c) return string.format("%%%02X",c:byte()) end)) end,
@@ -14,7 +17,11 @@ jarvis={
       assert(url:find("/rss/search?",1,true) and url:find("&q=",1,true))
       return {ok=true,body=feed}
     end
-    if url:find("duckduckgo",1,true) then return {ok=true,status=202,body="anomaly-modal"} end
+    if url:find("duckduckgo",1,true) then
+      if mode=="success" then return {ok=true,status=200,body=html} end
+      if type(mode)=="number" then return {ok=false,status=mode,body=""} end
+      return {ok=true,status=200,body="anomaly-modal"}
+    end
     assert(opts.headers["User-Agent"] and url:find(".wikipedia.org/",1,true))
     return {ok=true,body="wiki"}
   end,
@@ -49,4 +56,28 @@ settings.ddg,settings.wiki,settings.news=false,false,false
 before=#calls
 assert(run({query="метро"}):find("не удалось") and #calls==before)
 assert(not table.concat(logs):find("метро"))
+settings.ddg,settings.wiki,mode=nil,true,202
+for i,minutes in ipairs({5,30,60,1440,1440}) do
+  run=dofile("main.lua").tools[1].handler
+  now=now+minutes*60000-1
+  before=#calls
+  assert(run({query="test"}):find("1935") and #calls==before+1)
+  now=now+1
+  if i==3 then mode=429 elseif i==5 then mode="success" end
+  out=run({query="test"})
+  assert(calls[before+2]:find("duckduckgo",1,true))
+end
+assert(out:find("Found") and storage.ddg_pause==nil)
+before=#calls
+assert(run({query="test"}):find("Found") and #calls==before)
+now=now+4999
+assert(run({query="other"}):find("1935") and #calls==before+1)
+now=now+1
+mode=429
+assert(run({query="other"}):find("1935") and storage.ddg_pause.level==1)
+before=#calls
+assert(run({query="test"}):find("Found") and #calls==before)
+now=now+895000
+mode="success"
+assert(run({query="test"}):find("Found") and #calls==before+1)
 print("OK")
