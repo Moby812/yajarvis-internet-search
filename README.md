@@ -1,0 +1,1 @@
+# yajarvis-plugin-search
