@@ -1,15 +1,47 @@
 {
   "id": "internet-search",
   "name": "Поиск в интернете",
-  "version": "0.1.0",
-  "description": "Поиск через Brave без ключа. «Загугли» читает выдержку сразу. Для вопросов ассистента доступен инструмент internet_search.",
-  "kind": "lua", "main": "main.lua", "api": 1,
-  "category": "info", "icon": "search",
-  "permissions": ["tools","commands","network"],
-  "network_allow": ["search.brave.com","ru.wikipedia.org"],
-  "provides": ["tools","commands"],
+  "version": "0.3.2",
+  "description": "Поиск по теме вопроса без регистрации и ключей. Джарвис получает выдержки и сам формулирует ответ.",
+  "kind": "lua",
+  "main": "main.lua",
+  "api": 1,
+  "category": "info",
+  "icon": "search",
+  "permissions": [
+    "tools",
+    "network"
+  ],
+  "network_allow": [
+    "html.duckduckgo.com",
+    "news.google.com",
+    "ru.wikipedia.org",
+    "en.wikipedia.org"
+  ],
+  "provides": [
+    "tools"
+  ],
   "settings": [
-    {"key":"direct","type":"bool","label":"Все поисковые команды без нейросети","default":false,"hint":"Включите для моделей без инструментов. «Поищи в интернете» и «найди в интернете» прочитают первую выдержку, как «загугли»."},
-    {"key":"wiki","type":"bool","label":"Резервный поиск в Википедии","default":true,"hint":"Если Brave не вернул результатов, отправить тот же запрос в русскую Википедию."}
+    {
+      "key": "wiki",
+      "type": "bool",
+      "label": "Резервный поиск в Википедии",
+      "default": true,
+      "hint": "Резервная справка из русской и английской Википедии."
+    },
+    {
+      "key": "ddg",
+      "type": "bool",
+      "default": false,
+      "label": "Общий поиск DuckDuckGo",
+      "hint": "Необязательный поиск по сайтам. DuckDuckGo иногда отвечает CAPTCHA."
+    },
+    {
+      "key": "news",
+      "type": "bool",
+      "default": true,
+      "label": "Google Новости RSS по теме",
+      "hint": "Поиск публикаций по конкретному запросу, без общей ленты."
+    }
   ]
 }
