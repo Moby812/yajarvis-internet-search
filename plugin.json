@@ -1,0 +1,15 @@
+{
+  "id": "internet-search",
+  "name": "Поиск в интернете",
+  "version": "0.1.0",
+  "description": "Поиск через Brave без ключа. «Загугли» читает выдержку сразу. Для вопросов ассистента доступен инструмент internet_search.",
+  "kind": "lua", "main": "main.lua", "api": 1,
+  "category": "info", "icon": "search",
+  "permissions": ["tools","commands","network"],
+  "network_allow": ["search.brave.com","ru.wikipedia.org"],
+  "provides": ["tools","commands"],
+  "settings": [
+    {"key":"direct","type":"bool","label":"Все поисковые команды без нейросети","default":false,"hint":"Включите для моделей без инструментов. «Поищи в интернете» и «найди в интернете» прочитают первую выдержку, как «загугли»."},
+    {"key":"wiki","type":"bool","label":"Резервный поиск в Википедии","default":true,"hint":"Если Brave не вернул результатов, отправить тот же запрос в русскую Википедию."}
+  ]
+}

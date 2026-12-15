@@ -1,0 +1,5 @@
+../internet-search/.idea/
+*.iml
+dist/
+__pycache__/
+.DS_Store
