@@ -59,7 +59,7 @@ local function get(url)
   local interval=({DDG=5000,Mwmbl=1000,FreeSerp=500})[name]
   if interval then pauses[host]=jarvis.now()+interval end
   local opts={timeout_ms=3200,headers={
-    ["User-Agent"]="YaJarvisInternetSearch/0.4.1 (https://github.com/Moby812/yajarvis-internet-search)"
+    ["User-Agent"]="YaJarvisInternetSearch/0.4.4 (https://github.com/Moby812/yajarvis-internet-search)"
   }}
   if name~="News" and name~="DDG" then opts.headers.Accept="application/json" end
   local ok,r=pcall(jarvis.fetch,url,opts)
@@ -95,7 +95,7 @@ local function duckduckgo(q)
   if not html then return items end
   local marker='class="result__a"'
   local pos=html:find(marker,1,true)
-  while pos and #items<4 do
+  while pos and #items<12 do
     local nextpos=html:find(marker,pos+#marker,true)
     local part=html:sub(pos,math.min((nextpos or #html+1)-1,pos+12000))
     local title=clean(part:match('^[^>]*>(.-)</a>'),120)
@@ -125,7 +125,7 @@ local function jsonSearch(url,field)
       if site and title~="" and excerpt~="" and not seen[excerpt] then
         seen[excerpt]=true
         items[#items+1]={title=title,source=clip(site,110),excerpt=excerpt}
-        if #items==4 then break end
+        if #items==12 then break end
       end
     end
   end
@@ -142,8 +142,83 @@ local providers={
   {key="ddg",name="DuckDuckGo",search=duckduckgo}
 }
 
+local skip={}
+for word in ("в на и с из по к о об для за от как что кто где когда какой какая какие сколько "..
+             "последний последние новый новые новости the of and in on for to when what is latest news"):gmatch("%S+") do
+  skip[word]=true
+end
+
+local function words(text)
+  return jarvis.norm(text):gsub("[A-Z]",string.lower):gsub("[\033-\047\058-\064\091-\096\123-\126]"," "):gsub("%s+"," ")
+end
+
+local function queryTerms(text)
+  local terms={count=0,keys={}}
+  local previous
+  for word in words((text:gsub("site:%S+",""))):gmatch("%S+") do
+    if not skip[word] and not terms.keys[word] then
+      terms.keys[word]=true
+      terms.count=terms.count+1
+      if not terms.part and previous and word:match("^%d%d?$") and not previous:find("%d") then
+        terms.number=word
+        terms.part=" "..previous.." "..word.." "
+      end
+    end
+    previous=not skip[word] and word or nil
+  end
+  -- Dates and other numbers alone should not establish relevance.
+  local numeric={}
+  for key in pairs(terms.keys) do
+    if key:match("^%d+$") then numeric[#numeric+1]=key end
+  end
+  if #numeric<terms.count then
+    for _,key in ipairs(numeric) do
+      if terms.number~=key then
+        terms.keys[key]=nil
+        terms.count=terms.count-1
+      end
+    end
+  end
+  return terms
+end
+
+-- Count each query term once. Prefer titles, preserving source order on ties.
+local function relevance(row,terms)
+  local heading=words(row.title or row.headline or "")
+  local excerpt=words(row.excerpt or "")
+  if terms.part and not (" "..heading.." "):find(terms.part,1,true)
+      and not (" "..excerpt.." "):find(terms.part,1,true) then return 0 end
+  local seen,hits,score={},0,0
+  for i,field in ipairs({heading,excerpt}) do
+    for word in field:gmatch("%S+") do
+      if terms.keys[word] and not seen[word] then
+        seen[word]=true
+        hits=hits+1
+        score=score+(i==1 and 3 or 2)
+      end
+    end
+  end
+  if hits*2<=terms.count then return 0 end
+  return score
+end
+
+local function ranked(rows,terms)
+  local matches={}
+  for i,row in ipairs(rows) do
+    local score=relevance(row,terms)
+    if score>0 then matches[#matches+1]={row=row,score=score,index=i} end
+  end
+  table.sort(matches,function(a,b)
+    if a.score==b.score then return a.index<b.index end
+    return a.score>b.score
+  end)
+  local result={}
+  for _,match in ipairs(matches) do result[#result+1]=match.row end
+  return result
+end
+
 local cache={}
-local function web(q,priority)
+local function web(q,priority,terms)
   local now=jarvis.now()
   for i=#cache,1,-1 do
     local entry=cache[i]
@@ -159,7 +234,7 @@ local function web(q,priority)
   end
   for _,provider in ipairs(order) do
     if jarvis.settings[provider.key]~=false then
-      local items=provider.search(q)
+      local items=ranked(provider.search(q),terms)
       jarvis.log("[search] "..provider.name.." results="..#items)
       if #items>0 then
         if #cache>=32 then table.remove(cache,1) end
@@ -180,7 +255,7 @@ local function timestamp(y,m,d,h,mi,s)
   return days*86400+h*3600+mi*60+s
 end
 
-local function news(q,days)
+local function news(q,days,terms)
   if q=="" then return {} end
   local url="https://news.google.com/rss/search?hl=ru&gl=RU&ceid=RU:ru&q="..q
   if days then url=url..jarvis.urlencode(" when:"..days.."d") end
@@ -204,7 +279,7 @@ local function news(q,days)
   end
   if days then table.sort(candidates,function(a,b) return a.t>b.t end) end
   local seen={}
-  for _,v in ipairs(candidates) do
+  for _,v in ipairs(ranked(candidates,terms)) do
     local key=jarvis.norm(v.headline)
     if not seen[key] then
       seen[key]=true
@@ -257,20 +332,6 @@ local function wiki(q,text)
     end
   end
 
-  -- A numbered title should not be confused with the rest of the series.
-  local word,num=text:match("([A-Za-z]+)%s+(%d%d?)%f[%D]")
-  if word then
-    local matches={}
-    local pattern="%f[%a]"..word:lower().."%s+"..num.."%f[%D]"
-    for _,v in ipairs(items) do
-      if v.title:lower():find(pattern) or v.excerpt:lower():find(pattern) then
-        matches[#matches+1]=v
-      end
-    end
-    if #matches>0 then items=matches end
-  end
-  while #items>3 do table.remove(items) end
-  jarvis.log("[search] Wiki selected="..#items)
   return items
 end
 
@@ -284,29 +345,39 @@ local function search(a)
   local norm=jarvis.norm(text)
   if norm=="" or generic[norm] then return "Уточни у пользователя, какая тема его интересует." end
   local q=jarvis.urlencode(text)
-  local recent=a.kind=="news"
-  local days=({day=1,week=7,month=30})[a.period] or (recent and 7 or nil)
+  local days
+  if a.kind=="news" or a.kind==nil then
+    days=({day=1,week=7,month=30})[a.period]
+    if a.kind=="news" then days=days or 7 end
+  elseif a.kind=="web" and a.period then
+    jarvis.log("[search] web: ignored period")
+  end
   local items,via={},{}
   local function append(label,rows,limit)
     if #rows==0 then return end
     via[#via+1]=label
     for i=1,math.min(limit,#rows) do items[#items+1]=rows[i] end
   end
+  local terms=queryTerms(text)
   local priority=jarvis.settings.priority or "FreeSerp"
   local wikiFirst=priority=="Википедия"
   local newsFirst=priority=="Google Новости"
   local function addWiki()
-    if jarvis.settings.wiki~=false then append("Wiki",wiki(q,text),2) end
+    if jarvis.settings.wiki~=false then
+      append("Wiki",ranked(wiki(q,text),terms),2)
+    end
   end
   local function addNews()
-    if jarvis.settings.news~=false then append("Google Новости",news(q,days),3) end
+    if jarvis.settings.news~=false then
+      append("Google Новости",news(q,days,terms),3)
+    end
   end
   if days then
     addNews()
   else
     if wikiFirst then addWiki() elseif newsFirst then addNews() end
     if #items==0 then
-      local label,rows=web(q,priority)
+      local label,rows=web(q,priority,terms)
       append(label,rows,4)
     end
     if #items==0 then
@@ -330,9 +401,9 @@ return {
     name="internet_search",
     description="Проверяй факты по просьбе пользователя и когда нужны свежие данные. Сформулируй один короткий запрос по теме с учётом контекста, без личных данных. Ответь кратко по существу. Для свежих публикаций по теме используй news.",
     parameters={type="object",properties={
-      query={type="string",description="Конкретный предмет поиска и нужный факт, до 250 символов"},
-      kind={type="string",enum={"web","news"},description="web для вопроса, news для свежих публикаций по теме"},
-      period={type="string",enum={"day","week","month"},description="Ограничь по времени только по просьбе пользователя"}
+      query={type="string",description="Один короткий запрос на языке пользователя. Не перечисляй версии ответа, предполагаемые даты и разные произведения. До 250 символов"},
+      kind={type="string",enum={"web","news"},description="web для фактов, включая даты выхода и премьеры. news для поиска публикаций по теме за период"},
+      period={type="string",enum={"day","week","month"},description="Только для news по просьбе пользователя. Период публикации, а не дата события. Для web пропусти это поле."}
     },required={"query"}},
     handler=search
   }}
