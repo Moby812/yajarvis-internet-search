@@ -51,15 +51,16 @@ local function setLevel(n)
   end
 end
 
-local function get(url,page)
+local function get(url,pageTimeout)
+  local page=pageTimeout~=nil
   local host=url:match("^https://([^/]+)/")
   local name=page and "Page" or ({[ddgHost]="DDG",["freeserp.ai"]="FreeSerp",["api.mwmbl.org"]="Mwmbl",["news.google.com"]="News"})[host] or "Wiki "..host:sub(1,2)
   local function log(msg) jarvis.log("[search] "..name.." "..msg) end
   if jarvis.now()<(pauses[host] or 0) then log("paused") return end
   local interval=({DDG=5000,Mwmbl=1000,FreeSerp=500})[name]
   if interval then pauses[host]=jarvis.now()+interval end
-  local opts={timeout_ms=page and 1600 or 3200,headers={
-    ["User-Agent"]="YaJarvisInternetSearch/0.8.0 (https://github.com/Moby812/yajarvis-internet-search)"
+  local opts={timeout_ms=pageTimeout or 3200,headers={
+    ["User-Agent"]="YaJarvisInternetSearch/0.8.2 (https://github.com/Moby812/yajarvis-internet-search)"
   }}
   if page then opts.headers.Accept="text/html" elseif name~="News" and name~="DDG" then opts.headers.Accept="application/json" end
   local ok,r=pcall(jarvis.fetch,url,opts)
@@ -210,18 +211,46 @@ end
 local recentWords={latest=true,recent=true,current=true,currently=true,newest=true,
   ["сейчас"]=true,["недавно"]=true,["сегодня"]=true,["последний"]=true,
   ["последняя"]=true,["последнее"]=true,["последние"]=true,["актуальный"]=true}
+local function futureWord(word)
+  return word=="next" or word=="upcoming" or word=="forthcoming" or word=="выйдет"
+    or word=="состоится" or word:find("^следующ") or word:find("^предстоящ") or word:find("^ближайш")
+end
 local function tokens(text)
   local list={}
   for word in words(text):gmatch("%S+") do
-    if not skip[word] and not recentWords[word] then list[#list+1]=stem(word) end
+    if not skip[word] and not recentWords[word] and not futureWord(word) then list[#list+1]=stem(word) end
   end
   return list
 end
 
 local calendar={}
+local monthIndex=0
 for month in ("january february march april may june july august september october november december "..
               "января февраля марта апреля мая июня июля августа сентября октября ноября декабря"):gmatch("%S+") do
-  calendar[month]=true
+  monthIndex=monthIndex%12+1
+  calendar[month]=monthIndex
+end
+
+
+-- Only dates in result text count as evidence. Never use the publication field here.
+local function textDate(row)
+  local date,ambiguous
+  local function record(y,m,d)
+    y,m,d=tonumber(y),tonumber(m),tonumber(d)
+    if not m or m<1 or m>12 or d<1 or d>31 then return end
+    local t=timestamp(y,m,d,0,0,0)
+    if t>=timestamp(y,m+1,1,0,0,0) then return end
+    if date and t~=date then ambiguous=true end
+    date=t
+  end
+  for _,field in ipairs({row.title or row.headline or "",row.excerpt or ""}) do
+    local s=words(field)
+    for d,m,y in s:gmatch("%f[%d](%d%d?) (%S+) (20%d%d)%f[%D]") do record(y,calendar[m],d) end
+    for m,d,y in s:gmatch("(%S+) (%d%d?) (20%d%d)%f[%D]") do record(y,calendar[m],d) end
+    for y,m,d in field:gmatch("%f[%d](20%d%d)%-(%d%d)%-(%d%d)%f[%D]") do record(y,m,d) end
+    for d,m,y in field:gmatch("%f[%d](%d%d?)%.(%d%d?)%.(20%d%d)%f[%D]") do record(y,m,d) end
+  end
+  if not ambiguous then return date end
 end
 
 local function prepareQuery(text)
@@ -230,9 +259,11 @@ local function prepareQuery(text)
     local pos=text:find(marker,1,true)
     if pos and pos>1 then text=text:sub(1,pos-1) end
   end
-  local recent=false
+  local recent,future,asksDate=false,false,false
   for word in words(text):gmatch("%S+") do
-    if recentWords[word] then recent=true; break end
+    if recentWords[word] then recent=true end
+    if futureWord(word) then future=true end
+    if word=="дата" or word=="когда" or word=="date" or word=="when" then asksDate=true end
   end
   local parts,seen,site={},{}
   for token in text:gmatch("%S+") do
@@ -247,7 +278,7 @@ local function prepareQuery(text)
   if site then parts[#parts+1]=site end
   local query=table.concat(parts," ")
   if query~=original then jarvis.log("[search] query shortened tokens="..#parts) end
-  return query,recent
+  return query,recent,future,asksDate
 end
 
 local function queryTerms(text,subject)
@@ -346,7 +377,18 @@ local function relevance(row,terms)
     score=score-3
     defer("unverified_number")
   end
-  if terms.recent then
+  if terms.future then
+    local date=textDate(row)
+    if date and date<terms.today then
+      defer("past")
+      score=score-10
+    elseif date then
+      score=score+10
+    elseif row.t and row.t<terms.today-365*86400 then
+      defer("old")
+      score=score-6
+    end
+  elseif terms.recent then
     local age=row.t and (terms.now-row.t)/86400
     if not age or age<0 then
       defer("undated")
@@ -398,7 +440,7 @@ local function web(q,priority,terms)
   for i=#cache,1,-1 do
     local entry=cache[i]
     if entry.expires<=now then table.remove(cache,i)
-    elseif entry.query==q and entry.recent==terms.recent and entry.subject==terms.subject and entry.priority==priority and jarvis.settings[entry.provider.key]~=false then
+    elseif entry.query==q and entry.recent==terms.recent and entry.futureDay==terms.futureDay and entry.subject==terms.subject and entry.priority==priority and jarvis.settings[entry.provider.key]~=false then
       jarvis.log("[search] "..entry.provider.name.." cache hit")
       return entry.provider.name,entry.items
     end
@@ -415,7 +457,7 @@ local function web(q,priority,terms)
       if #items>0 then
         while #items>4 do table.remove(items) end
         if #cache>=32 then table.remove(cache,1) end
-        cache[#cache+1]={query=q,recent=terms.recent,subject=terms.subject,priority=priority,items=items,provider=provider,expires=jarvis.now()+900000}
+        cache[#cache+1]={query=q,recent=terms.recent,futureDay=terms.futureDay,subject=terms.subject,priority=priority,items=items,provider=provider,expires=jarvis.now()+900000}
         return provider.name,items
       end
     end
@@ -503,8 +545,8 @@ local function wiki(q,text)
   return items
 end
 
-local function readPage(row,terms)
-  local html=get(row.url,true)
+local function readPage(row,terms,timeout)
+  local html=get(row.url,timeout)
   if not html or not utf8.len(html) then return end
   html=clip(html,100000)
   local structured=html:match([["datePublished"%s*:%s*"([^"]+)]])
@@ -528,6 +570,10 @@ local function readPage(row,terms)
       end
     end
     if score>0 and paragraph:find("%d%d%d%d") then score=score+2 end
+    if terms.future and score>0 then
+      local date=textDate({excerpt=paragraph})
+      if date then score=date<terms.today and 0 or score+5 end
+    end
     if score>highest then best,highest=paragraph,score end
   end
   if not best and not date then return end
@@ -544,35 +590,84 @@ local function readPage(row,terms)
   return true
 end
 
-local function enrich(items,terms)
-  if jarvis.settings.read_pages==false then return end
-  local seen,attempts,read={},0,0
-  local start=jarvis.now()
-  for i,item in ipairs(items) do
-    if attempts>=3 or jarvis.now()-start>=3200 then break end
-    if item.url and not seen[item.url] then
-      seen[item.url]=true
-      attempts=attempts+1
-      -- Keep the cached search result independent of the page-reading setting.
-      local copy={}
-      for k,v in pairs(item) do copy[k]=v end
-      local ok,found=pcall(readPage,copy,terms)
-      if ok and found then items[i]=copy; read=read+1 end
+-- Cache only extracted fields, never full HTML or a different query's paragraph.
+local pageCache={}
+local function cachedPage(url,terms)
+  local now=jarvis.now()
+  for i=#pageCache,1,-1 do
+    local entry=pageCache[i]
+    if entry.expires<=now then table.remove(pageCache,i)
+    elseif entry.url==url and entry.query==terms.query and entry.subject==terms.subject then
+      return entry
     end
   end
-  jarvis.log(string.format("[search] pages attempted=%d enriched=%d",attempts,read))
+end
+
+local function datesAgree(items,terms)
+  if not terms.asksDate then return false end
+  local first,host,agreed
+  for _,item in ipairs(items) do
+    local date=textDate(item)
+    if date and not item.caution then
+      if terms.future and date<terms.today or first and date~=first then return false end
+      local source=item.source:lower():gsub("^www%.","")
+      if host and host~=source then agreed=true end
+      first,host=date,source
+    end
+  end
+  return agreed
+end
+
+local function enrich(items,terms)
+  if jarvis.settings.read_pages==false then return end
+  local fast=jarvis.settings.fast_pages~=false
+  local seen,attempts,read,hits={},0,0,0
+  local start=jarvis.now()
+  for i,item in ipairs(items) do
+    if attempts+hits>=(fast and 1 or 3) or jarvis.now()-start>=3200 then break end
+    if item.url and not seen[item.url] and not (fast and terms.future and item.caution and item.caution:find("past",1,true)) then
+      seen[item.url]=true
+      local page=cachedPage(item.url,terms)
+      if page then
+        hits=hits+1
+      else
+        attempts=attempts+1
+        page={url=item.url,query=terms.query,subject=terms.subject}
+        local timeout=fast and 1200 or 1600
+        local ok,found=pcall(readPage,page,terms,timeout)
+        if ok and found then
+          page.expires=jarvis.now()+900000
+          if #pageCache>=32 then table.remove(pageCache,1) end
+          pageCache[#pageCache+1]=page
+        else
+          page=nil
+        end
+      end
+      if page then
+        local copy={}
+        for k,v in pairs(item) do copy[k]=v end
+        copy.page_title,copy.paragraph,copy.page_date=page.page_title,page.paragraph,page.page_date
+        items[i]=copy
+        read=read+1
+        if fast and page.paragraph then break end
+      end
+    end
+  end
+  jarvis.log(string.format("[search] pages attempted=%d enriched=%d cached=%d elapsed_ms=%d",
+    attempts,read,hits,jarvis.now()-start))
 end
 
 local generic={["новости"]=true,["главные новости"]=true,["последние новости"]=true,
   ["новости за сутки"]=true,["новости за неделю"]=true,["news"]=true,["latest news"]=true}
 local function search(a)
+  local started=jarvis.now()
   local text=type(a)=="table" and type(a.query)=="string" and trim(a.query) or ""
   if text=="" or #text>1000 or (utf8.len(text) or 999)>250 then
     return "Уточни тему поиска, до 250 символов."
   end
   local norm=jarvis.norm(text)
   if norm=="" or generic[norm] then return "Уточни у пользователя, какая тема его интересует." end
-  local cleaned,recent=prepareQuery(text)
+  local cleaned,recent,future,asksDate=prepareQuery(text)
   text=cleaned
   local q=jarvis.urlencode(text)
   local days
@@ -591,9 +686,14 @@ local function search(a)
   local subject=type(a.subject)=="string" and #a.subject<=#text and a.subject or ""
   local terms=queryTerms(text,subject)
   terms.reserves={}
+  terms.query=q
   terms.subject=subject
   terms.recent=recent
   terms.now=jarvis.now()//1000
+  terms.today=terms.now//86400*86400
+  terms.future=future
+  terms.asksDate=asksDate
+  terms.futureDay=future and terms.today or nil
   local priority=jarvis.settings.priority or "FreeSerp"
   local wikiFirst=priority=="Википедия"
   local newsFirst=priority=="Google Новости"
@@ -644,10 +744,18 @@ local function search(a)
     warning=warning.."Слабое совпадение. Не считай номер, актуальность или дату события подтверждёнными без прямого указания. "
   end
   if #items==0 then
+    jarvis.log("[search] total_ms="..(jarvis.now()-started))
     jarvis.status("Нет результатов")
     return "Подтверждения найти не удалось. Не придумывай ответ и не подменяй вопрос сводкой."
   end
-  enrich(items,terms)
+  if future then warning=warning.."Для будущего события исключи прошедшие даты. " end
+  if jarvis.settings.fast_pages~=false and datesAgree(items,terms) then
+    jarvis.log("[search] pages skipped=matching_dates")
+    warning=warning.."Если совпадающая дата в источниках относится к нужному событию, ответь сразу без повторного поиска. "
+  else
+    enrich(items,terms)
+  end
+  jarvis.log("[search] total_ms="..(jarvis.now()-started))
   jarvis.status(table.concat(via," + ").." · "..#items)
   return warning.."Ответь на исходный вопрос по-русски в 1–2 предложениях. Без сводки и перечисления заголовков. "..
     "Учитывай страну, номер части и время. Сопоставь выдержки. published и page_date относятся к странице и сами по себе не подтверждают дату события. Прогноз не подтверждает, что событие состоялось. "..
@@ -658,7 +766,7 @@ end
 return {
   tools={{
     name="internet_search",
-    description="Проверяй факты по просьбе пользователя и когда нужны свежие данные. Сформулируй один короткий запрос по теме с учётом контекста, без личных данных. Ответь кратко по существу. Для свежих публикаций по теме используй news.",
+    description="Проверяй факты по просьбе пользователя и когда нужны свежие данные. Сформулируй один короткий запрос по теме с учётом контекста, без личных данных. Если найден прямой ответ, не повторяй поиск. Для будущего события сохрани в запросе слово «следующий» или «предстоящий». Ответь кратко по существу. Для свежих публикаций по теме используй news.",
     parameters={type="object",properties={
       query={type="string",description="Поставь название объекта в начало короткого запроса, затем укажи нужный факт. Не добавляй номер части без указания пользователя. До 10 слов. Без инструкций, предполагаемых ответов и дат, которых не было в вопросе."},
       subject={type="string",description="Название объекта из query без искомого факта. Укажи, если его можно выделить."},

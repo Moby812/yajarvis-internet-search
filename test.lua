@@ -269,6 +269,7 @@ assert(requestTitle(calls[1])=="one two three four five six seven eight nine ten
 local searchFetch=jarvis.fetch
 local pageCalls={}
 settings.read_pages=nil
+settings.fast_pages=false
 jarvis.fetch=function(url,opts)
   if opts.headers.Accept~="text/html" then return searchFetch(url,opts) end
   pageCalls[#pageCalls+1]=url
@@ -326,4 +327,53 @@ primary={}
 html=[[<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fjournal.example.ru%2Fscience&amp;rut=1">Science</a><a class="result__url">journal.example.ru</a><a class="result__snippet">Science</a>]]
 check("Science","Science")
 assert(#pageCalls==1 and pageCalls[1]=="https://journal.example.ru/science")
+settings.fast_pages=nil
+settings.ddg=false
+pageCalls={}
+primary={}
+for i=1,3 do
+  primary[i]=candidate("Orion 7 launch schedule","summary"..i)
+  primary[i].url="https://example.org/flight"..i
+end
+out=check("Orion 7 launch schedule","Orion 7")
+assert(#pageCalls==1 and out:find("11 December") and out:find("summary3"))
+assert(check("Orion 7 launch schedule","Orion 7")==out and #calls==0 and #pageCalls==1)
+local originalFetch=jarvis.fetch
+local budget={}
+jarvis.fetch=function(url,opts)
+  if opts.headers.Accept=="text/html" then
+    budget[#budget+1]=opts.timeout_ms
+    now=now+opts.timeout_ms
+    error("timeout")
+  end
+  return originalFetch(url,opts)
+end
+now=now+900000
+out=check("Orion 7 launch schedule","Orion 7")
+assert(out:find("summary1") and #budget==1 and budget[1]==1200)
+assert(table.concat(logs):find("total_ms=1200",1,true))
+jarvis.fetch=originalFetch
+pageCalls={}
+primary={
+  candidate("Соник в кино дата выхода фильма","Премьера 20 февраля 2020 года","2021-04-06"),
+  candidate("Соник в кино дата выхода фильма","Премьера 19 марта 2027 года","2025-01-21"),
+  candidate("Соник в кино дата выхода фильма","March 19, 2027","2026-03-03")
+}
+for i,row in ipairs(primary) do row.url="https://source"..i..".org/movie" end
+out=check("Соник в кино дата выхода следующего фильма","Соник в кино")
+assert(not out:find("2020") and out:find("19 марта") and out:find("March 19") and #pageCalls==0)
+assert(table.concat(logs):find("skipped=matching_dates",1,true))
+primary={candidate("Atlas opening date","2027-03-12"),candidate("Atlas opening date","14.03.2027")}
+primary[2].url="https://another.org/report"
+check("Atlas next opening date","Atlas")
+assert(#pageCalls==1)
+primary={candidate("Museum festival date","first","2026-12-10"),candidate("Museum festival date","second","2026-12-10")}
+primary[2].url="https://another.org/festival"
+check("Museum festival date","Museum")
+assert(#pageCalls==2)
+primary={candidate("Orion launch date","start 12 April 2027"),candidate("Orion launch date","launch 12.04.2027")}
+primary[2].url="https://another.org/orion"
+settings.fast_pages=false
+check("Orion launch date","Orion")
+assert(#pageCalls==4)
 print("OK")
