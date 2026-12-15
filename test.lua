@@ -1,6 +1,6 @@
 -- Offline fixtures. No network or personal credentials needed.
 local calls,logs,mode={},{},"default"
-local settings={wiki=true,news=true,ddg=false,freeserp=false,mwmbl=false}
+local settings={read_pages=false,wiki=true,news=true,ddg=false,freeserp=false,mwmbl=false}
 local now,storage=1797087600000,{}
 -- Routing fixtures echo the requested topic. Relevance tests below use fixed results.
 local fixtureTitle
@@ -108,7 +108,7 @@ end
 settings.freeserp,settings.mwmbl,settings.news=nil,nil,true
 calls={}
 out=run({query="A & B"})
-assert(out:find("example.org free") and #calls==1 and calls[1]:find("freeserp.ai/api.php?index=web&size=4&q=A%20%26%20B",1,true))
+assert(out:find("example.org free") and #calls==1 and calls[1]:find("freeserp.ai/api.php?index=web&size=10&q=A%20%26%20B",1,true))
 assert(run({query="A & B"})==out and #calls==1)
 settings.freeserp=false
 assert(run({query="A & B"}):find("example.org mwmbl") and #calls==2)
@@ -179,15 +179,17 @@ jarvis.json.decode=function(body)
   }} end
   return originalDecode(body)
 end
+settings.wiki=false
 local patch={kind="web",period="month",query="Path of Exile 2 последний патч 15 декабря 2026 официальные патчноуты"}
 out=run(patch)
-assert(#calls==2 and out:find("Test version") and not out:find("Bestiary"))
-assert(run(patch)==out and #calls==2)
+assert(#calls==3 and out:find("Слабое совпадение") and out:find("Test version") and not out:find("Bestiary"))
+now=now+5000
+assert(run(patch)==out and #calls==6)
 local template=feed
 local function article(title) return (template:gsub("A &amp; B",title)) end
 feed=article("Warhammer update")..article("Path of Exile 2")..article("Path of Exile 2 новый патч update")
 out=run({kind="news",period="month",query="Path of Exile 2 latest patch December 2026 update"})
-assert(out:find("новый патч") and not out:find("Warhammer") and calls[3]:find("Path%20of%20Exile%202%20latest",1,true))
+assert(out:find("новый патч") and not out:find("Warhammer") and calls[#calls]:find("Path%20of%20Exile%202%20latest",1,true))
 -- Rank unrelated topics with the same rules as every other search.
 feed=article("новый музей музей музей")..article("музей история")..article("музей история космос")
 out=run({kind="news",query="музей история космос"})
@@ -197,4 +199,131 @@ out=run({kind="news",query="Sonic 4 release date"})
 assert(out:find("Sonic 4") and not out:find("Sonic 3"))
 feed=article("метрополитен")..article("машина")
 assert(run({kind="news",query="метро"}):find("не удалось"))
+-- Replay the false positive from the station without making live requests.
+settings.diagnostics=true
+logs,calls={},{}
+now=now+5000
+jarvis.json.decode=function(body)
+  if body=="free" then return {results={{
+    url="https://example.org/fan",title="Announcements - Fan Art Competition Highlights #2 - Forum - Path of Exile",
+    snippet="Our Fan Art competition, themed around the latest expansions in Path of Exile 1 and Path of Exile 2, is in full swing!"
+  }}} end
+  if body=="mwmbl" then return {results={{
+    url="https://example.org/notes",title="Path of Exile Patch Notes",content="Version details"
+  }}} end
+  return originalDecode(body)
+end
+out=run({query="site:pathofexile.com/forum Path of Exile 1 latest patch notes",kind="web",period="month"})
+assert(#calls==3 and out:find("Version details") and not out:find("Fan Art"))
+local trace=table.concat(logs," ")
+assert(trace:find("focus=1") and trace:find("match=50%%") and trace:find("deferred=1"))
+assert(not trace:find("Exile") and not trace:find("example.org"))
+feed=article("музей истории выставками")..article("музей истории")..article("выставки картины")
+out=run({kind="news",query="музей истории выставки",subject="музей истории"})
+assert(out:find("выставками") and not out:find("картины") and not out:find("Example музей истории Example"))
+feed=article("trains express tickets")..article("express train tickets")
+out=run({kind="news",query="express train tickets",subject="express train"})
+assert(out:find("express train tickets Example trains express tickets",1,true))
+feed=article("Camera 15 battery life")..article("Camera 16 battery life")..article("Camera battery life")
+out=run({kind="news",query="Camera 16 battery life"})
+assert(out:find("Camera 16") and not out:find("Camera 15") and not out:find("Camera battery"))
+-- Weak evidence must not hide a better result from the next provider.
+local primary,secondary={},{}
+jarvis.json.decode=function(body)
+  if body=="free" then return {results=primary} end
+  if body=="mwmbl" then return {results=secondary} end
+  return originalDecode(body)
+end
+local function candidate(title,body,date)
+  return {url="https://example.org/",title=title,snippet=body,content=body,published_at=date}
+end
+local function check(query,subject)
+  now=now+5000
+  calls={}
+  return run({query=query,subject=subject})
+end
+settings.news=false
+primary={candidate("Orion museum tickets","partial")}
+secondary={candidate("Orion museum tickets prices hours","complete")}
+out=check("Orion museum tickets prices hours","Orion museum")
+assert(#calls==2 and out:find("complete") and not out:find("partial"))
+primary={candidate("Studio battery life","unknown model"),candidate("Studio 3 battery life","wrong model")}
+secondary={candidate("Studio 4 battery life","correct model")}
+out=check("Studio 4 battery life","Studio 4")
+assert(#calls==2 and out:find("correct model") and not out:find("wrong model"))
+secondary={}
+out=check("Studio 5 battery life","Studio 5")
+assert(out:find("unknown model") and out:find("Слабое совпадение") and not out:find("wrong model"))
+primary={candidate("Atlas report","old","2025-01-01"),candidate("Atlas report","no date")}
+secondary={candidate("Atlas report","fresh","2026-12-12")}
+out=check("Atlas latest report report site:example.org [search]Exclude unrelated text","Atlas")
+assert(requestTitle(calls[1])=="Atlas latest report site:example.org")
+assert(#calls==2 and out:find("fresh") and not out:find("no date"))
+primary={}
+for i=1,9 do primary[i]=candidate("Irrelevant","noise"..i) end
+primary[10]=candidate("Aurora opening hours","last candidate")
+out=check("Aurora opening hours Укажи только время","Aurora")
+assert(out:find("last candidate") and #calls==1 and requestTitle(calls[1])=="Aurora opening hours")
+check("one two three four five six seven eight nine ten eleven twelve site:example.org")
+assert(requestTitle(calls[1])=="one two three four five six seven eight nine ten site:example.org")
+local searchFetch=jarvis.fetch
+local pageCalls={}
+settings.read_pages=nil
+jarvis.fetch=function(url,opts)
+  if opts.headers.Accept~="text/html" then return searchFetch(url,opts) end
+  pageCalls[#pageCalls+1]=url
+  if url:find("timeout",1,true) then error("timeout") end
+  return {status=200,ok=true,body=[[
+    <h1>Orion 7 Observatory</h1><meta property="article:published_time" content="2026-12-10">
+    <script><p>Orion 7 fake launch 2025</p></script><p>Unrelated</p>
+    <div class="content">Orion 7 launch on 11 December 2026</div>]]}
+end
+local encode=jarvis.json.encode
+jarvis.json.encode=function(rows)
+  local parts={encode(rows)}
+  for _,row in ipairs(rows) do
+    parts[#parts+1]=table.concat({row.page_title or "",row.paragraph or "",row.page_date or "",row.caution or ""}," ")
+  end
+  return table.concat(parts," ")
+end
+primary={}
+for i,path in ipairs({"report?tracking=1","timeout","third","fourth"}) do
+  primary[i]=candidate("Orion 7 launch","excerpt"..i)
+  primary[i].url="https://www.nasa.gov/"..path
+end
+out=check("Orion 7 launch","Orion 7")
+assert(#pageCalls==3 and pageCalls[1]=="https://www.nasa.gov/report")
+assert(out:find("11 December 2026") and out:find("10.12.2026") and not out:find("fake") and out:find("excerpt2"))
+settings.read_pages=false
+out=check("Orion 7 launch","Orion 7")
+assert(#pageCalls==3 and not out:find("11 December") and out:find("excerpt1"))
+settings.read_pages=true
+primary={candidate("Orion launch","first"),candidate("Orion launch details","second")}
+primary[1].url="https://127.0.0.1/report"
+primary[2].url="https://localhost/report"
+out=check("Orion 8 latest launch","Orion 8")
+assert(#pageCalls==3 and out:find("first") and out:find("second") and out:find("unverified_number+undated",1,true))
+-- No per-site list. Exercise unrelated domains and internationalized suffixes.
+pageCalls={}
+primary={}
+for i,host in ipairs({"journals.example.edu","shop.example.co.uk","xn--e1afmkfd.xn--p1ai"}) do
+  primary[i]=candidate("Atlas weather","station"..i)
+  primary[i].url="https://"..host.."/forecast#today"
+end
+out=check("Atlas weather","Atlas")
+assert(#pageCalls==3 and pageCalls[1]=="https://journals.example.edu/forecast")
+assert(pageCalls[2]=="https://shop.example.co.uk/forecast" and pageCalls[3]=="https://xn--e1afmkfd.xn--p1ai/forecast")
+pageCalls={}
+primary={}
+for i,host in ipairs({"user@example.org","example.org:8080","[::1]","bad..org"}) do
+  primary[i]=candidate("Atlas seasons","sample"..i)
+  primary[i].url="https://"..host.."/article"
+end
+check("Atlas seasons","Atlas")
+assert(#pageCalls==0)
+settings.ddg=true
+primary={}
+html=[[<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fjournal.example.ru%2Fscience&amp;rut=1">Science</a><a class="result__url">journal.example.ru</a><a class="result__snippet">Science</a>]]
+check("Science","Science")
+assert(#pageCalls==1 and pageCalls[1]=="https://journal.example.ru/science")
 print("OK")
