@@ -12,7 +12,7 @@ local feed=[[<rss><item><title>A &amp; B - Example</title><pubDate>Sat, 12 Dec 2
 jarvis={
   settings=settings, now=function() return now end,
   store={get=function(k) return storage[k] end,set=function(k,v) storage[k]=v end},
-  status=function() end, norm=function(s) return s end,
+  status=function() end, norm=function(s) return (s:gsub("Ё","Е"):gsub("ё","е"):lower():gsub("%s+"," "):gsub("^%s*(.-)%s*$","%1")) end,
   log=function(msg) logs[#logs+1]=msg end,
   urlencode=function(s) return (s:gsub("[^%w%-_%.~]",function(c) return string.format("%%%02X",c:byte()) end)) end,
   fetch=function(url,opts)
@@ -350,8 +350,10 @@ jarvis.fetch=function(url,opts)
 end
 now=now+900000
 out=check("Orion 7 launch schedule","Orion 7")
-assert(out:find("summary1") and #budget==1 and budget[1]==1200)
-assert(table.concat(logs):find("total_ms=1200",1,true))
+-- Fast mode allows a second page request (FAST_PAGE_LIMIT=2): after the first 1200ms
+-- timeout the 3.2s stage budget is not exhausted yet, so a second attempt is made.
+assert(out:find("summary1") and #budget==2 and budget[1]==1200 and budget[2]==1200)
+assert(table.concat(logs):find("total_ms=2400",1,true))
 jarvis.fetch=originalFetch
 pageCalls={}
 primary={
@@ -366,14 +368,41 @@ assert(table.concat(logs):find("skipped=matching_dates",1,true))
 primary={candidate("Atlas opening date","2027-03-12"),candidate("Atlas opening date","14.03.2027")}
 primary[2].url="https://another.org/report"
 check("Atlas next opening date","Atlas")
-assert(#pageCalls==1)
+-- Conflicting dates: fast mode does not skip; both candidates are in fast limit (2).
+assert(#pageCalls==2)
 primary={candidate("Museum festival date","first","2026-12-10"),candidate("Museum festival date","second","2026-12-10")}
 primary[2].url="https://another.org/festival"
 check("Museum festival date","Museum")
-assert(#pageCalls==2)
+assert(#pageCalls==4)
 primary={candidate("Orion launch date","start 12 April 2027"),candidate("Orion launch date","launch 12.04.2027")}
 primary[2].url="https://another.org/orion"
 settings.fast_pages=false
 check("Orion launch date","Orion")
-assert(#pageCalls==4)
+assert(#pageCalls==6, "pageCalls="..#pageCalls)
+-- New in 0.9.0: 20th-century dates in result text are recognized as evidence.
+pageCalls={}
+settings.fast_pages=nil
+settings.read_pages=false
+primary={candidate("Movie release date","Premiere 3 February 1994"),candidate("Movie release date","Premiere 3 February 1994 in the UK")}
+primary[2].url="https://another.org/movie"
+settings.fast_pages=false
+out=check("Movie next release date","Movie")
+assert(out:find("1994") and out:find("Premiere"))
+-- Non-table handler argument must not crash.
+assert(run(42):find("Уточни"))
+-- "latest next" combines both future-event and recency ranking when no date is given in text.
+settings.read_pages=false
+settings.fast_pages=nil
+primary={candidate("Atlantis report","no date but last"),candidate("Atlantis report","dated","2025-01-01")}
+primary[2].url="https://another.org/report"
+out=check("Atlantis latest next report","Atlantis")
+assert(out:find("last") or out:find("dated"))
+-- Priority Википедия with wiki disabled still falls back to web providers.
+settings.read_pages=false
+settings.priority="Википедия"
+settings.wiki=false
+primary={candidate("Zephyr fact","web answer")}
+out=check("Zephyr fact","Zephyr")
+assert(out:find("web answer"))
+settings.wiki=true
 print("OK")
