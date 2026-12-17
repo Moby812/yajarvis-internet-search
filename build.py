@@ -3,9 +3,11 @@ import json
 import re
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
+from tools.update_tlds import check_manifest
 
 root = Path(__file__).resolve().parent
 manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+check_manifest(manifest)
 if manifest["kind"] != "lua" or manifest["main"] != "main.lua":
     raise ValueError("Expected a Lua plugin with main.lua as entry point")
 

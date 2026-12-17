@@ -12,9 +12,9 @@ local feed=[[<rss><item><title>A &amp; B - Example</title><pubDate>Sat, 12 Dec 2
 jarvis={
   settings=settings, now=function() return now end,
   store={get=function(k) return storage[k] end,set=function(k,v) storage[k]=v end},
-  status=function() end, norm=function(s) return (s:gsub("Ё","Е"):gsub("ё","е"):lower():gsub("%s+"," "):gsub("^%s*(.-)%s*$","%1")) end,
+  status=function() end, norm=function(s) return (s:gsub("Ё","Е"):gsub("ё","е"):gsub("[A-Z]",string.lower):gsub("%s+"," "):gsub("^%s*(.-)%s*$","%1")) end,
   log=function(msg) logs[#logs+1]=msg end,
-  urlencode=function(s) return (s:gsub("[^%w%-_%.~]",function(c) return string.format("%%%02X",c:byte()) end)) end,
+  urlencode=function(s) return (s:gsub("[^A-Za-z0-9%-_%.~]",function(c) return string.format("%%%02X",c:byte()) end)) end,
   fetch=function(url,opts)
     calls[#calls+1]=url
     if mode=="offline" then error("timeout") end
@@ -405,4 +405,74 @@ primary={candidate("Zephyr fact","web answer")}
 out=check("Zephyr fact","Zephyr")
 assert(out:find("web answer"))
 settings.wiki=true
+
+-- A priority is a preference, even if Google News is disabled or has no hits.
+settings.priority="Google Новости"
+settings.freeserp,settings.mwmbl,settings.wiki,settings.ddg=true,true,false,false
+settings.news=false
+primary={candidate("Nebula launch","fallback free")}
+assert(check("Nebula launch","Nebula"):find("fallback free") and #calls==1)
+settings.news=true
+feed="<rss></rss>"
+primary={candidate("Nimbus launch","second fallback")}
+assert(check("Nimbus launch","Nimbus"):find("second fallback") and #calls==2)
+assert(calls[1]:find("news.google.com",1,true) and calls[2]:find("freeserp.ai",1,true))
+calls={}
+run({kind="news",query="Nimbus launch"})
+assert(#calls==1 and calls[1]:find("news.google.com",1,true))
+
+-- Search up to five candidates per language, but return at most two.
+settings.priority="Википедия"
+settings.wiki=true
+local decodeBefore=jarvis.json.decode
+jarvis.json.decode=function(body)
+  if body~="wiki" then return decodeBefore(body) end
+  local pages={}
+  for i=1,5 do
+    pages[i]={title=i<=2 and "Irrelevant" or "Quasar exhibit",excerpt="detail"..i}
+  end
+  return {pages=pages}
+end
+out=check("Quasar exhibit","Quasar")
+assert(calls[1]:find("limit=5",1,true))
+assert(out:find("detail3") and out:find("detail4") and not out:find("detail5"))
+jarvis.json.decode=decodeBefore
+
+-- Simulate elapsed time, including a partial final timeout and YaJarvis' 1 s minimum.
+settings.priority="FreeSerp"
+settings.ddg=true
+local timeouts={}
+jarvis.fetch=function(url,opts)
+  timeouts[#timeouts+1]=opts.timeout_ms
+  now=now+opts.timeout_ms
+  error("timeout")
+end
+check("Комета Comet orbit","Comet")
+assert(table.concat(timeouts,",")=="3500,3500,3500,3500",table.concat(timeouts,","))
+timeouts={}
+jarvis.fetch=function(url,opts)
+  timeouts[#timeouts+1]=opts.timeout_ms
+  now=now+(#timeouts==1 and 2000 or opts.timeout_ms)
+  error("timeout")
+end
+check("Комета Meteor orbit","Meteor")
+assert(table.concat(timeouts,",")=="3500,3500,3500,3500,1500",table.concat(timeouts,","))
+
+-- Slow pages cannot consume more than the remaining search budget.
+settings.read_pages=true
+settings.fast_pages=false
+primary={candidate("Cosmos timeline","first"),candidate("Cosmos timeline","second")}
+primary[2].url="https://another.org/cosmos"
+local pageTimeouts={}
+jarvis.fetch=function(url,opts)
+  if opts.headers.Accept=="text/html" then
+    pageTimeouts[#pageTimeouts+1]=opts.timeout_ms
+    now=now+opts.timeout_ms
+    error("timeout")
+  end
+  now=now+12700 -- simulate other time spent in the host
+  return {ok=true,body="free"}
+end
+check("Cosmos timeline","Cosmos")
+assert(#pageTimeouts==1 and pageTimeouts[1]==1300)
 print("OK")

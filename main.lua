@@ -13,12 +13,15 @@ local SLOW_PAGE_LIMIT=3
 local FAST_PAGE_TIMEOUT=1200
 local SLOW_PAGE_TIMEOUT=1600
 local PAGE_STAGE_BUDGET=3200
-local SEARCH_TIMEOUT=12500 -- ms, a search provider request; page requests are shorter
+local SEARCH_TIMEOUT=3500
+local TOTAL_SEARCH_BUDGET=14000 -- includes page reads, leaves time for the host
+local MIN_TIMEOUT=1000 -- YaJarvis clamps smaller fetch timeouts to one second
 local MAX_QUERY_CHARS=250
 local MAX_QUERY_WORDS=10
 local MAX_RESULTS_PER_PROVIDER=12
 local FREESERP_PAGE_SIZE=10 -- FreeSerp's own page size; plugin keeps up to MAX_RESULTS_PER_PROVIDER rows
 local MAX_WEB_RESULTS=4
+local MAX_WIKI_CANDIDATES=5 -- per language, before ranking
 local MAX_WIKI_RESULTS=2
 local MAX_NEWS_RESULTS=3
 local MAX_RESERVE_RESULTS=3
@@ -79,7 +82,9 @@ local function setLevel(n)
   end
 end
 
-local function get(url,pageTimeout)
+local function get(url,deadline,pageTimeout)
+  local remaining=deadline-jarvis.now()
+  if remaining<MIN_TIMEOUT then return end
   local page=pageTimeout~=nil
   local host=url:match("^https://([^/]+)/")
   local name=page and "Page" or ({[ddgHost]="DDG",["freeserp.ai"]="FreeSerp",["api.mwmbl.org"]="Mwmbl",["news.google.com"]="News"})[host] or "Wiki "..host:sub(1,2)
@@ -87,7 +92,7 @@ local function get(url,pageTimeout)
   if jarvis.now()<(pauses[host] or 0) then log("paused") return end
   local interval=({DDG=5000,Mwmbl=1000,FreeSerp=500})[name]
   if interval then pauses[host]=jarvis.now()+interval end
-  local opts={timeout_ms=pageTimeout or SEARCH_TIMEOUT,headers={
+  local opts={timeout_ms=math.min(remaining,pageTimeout or SEARCH_TIMEOUT),headers={
     ["User-Agent"]="YaJarvisInternetSearch/"..VERSION.." (https://github.com/Moby812/yajarvis-internet-search)"
   }}
   if name=="DDG" then opts.headers["Accept-Language"]=DDG_ACCEPT_LANGUAGE end
@@ -141,8 +146,8 @@ local function resultLink(href)
   return articleUrl(href)
 end
 
-local function duckduckgo(q)
-  local html=get("https://"..ddgHost.."/html/?kl="..COUNTRY.."-"..COUNTRY.."&q="..q)
+local function duckduckgo(q,deadline)
+  local html=get("https://"..ddgHost.."/html/?kl="..COUNTRY.."-"..COUNTRY.."&q="..q,deadline)
   local items,seen={},{}
   if not html then return items end
   local marker='class="result__a"'
@@ -182,8 +187,8 @@ local function publication(value)
   return d.."."..m.."."..y,timestamp(tonumber(y),tonumber(m),tonumber(d),0,0,0)
 end
 
-local function jsonSearch(url,field)
-  local raw=get(url)
+local function jsonSearch(url,field,deadline)
+  local raw=get(url,deadline)
   if not raw then return {} end
   local ok,data=pcall(jarvis.json.decode,raw)
   if not ok or type(data)~="table" or data.ok==false or type(data.results)~="table" then return {} end
@@ -205,11 +210,11 @@ local function jsonSearch(url,field)
 end
 
 local providers={
-  {key="freeserp",name="FreeSerp",search=function(q)
-    return jsonSearch("https://freeserp.ai/api.php?index=web&size="..FREESERP_PAGE_SIZE.."&q="..q,"snippet")
+  {key="freeserp",name="FreeSerp",search=function(q,deadline)
+    return jsonSearch("https://freeserp.ai/api.php?index=web&size="..FREESERP_PAGE_SIZE.."&q="..q,"snippet",deadline)
   end},
-  {key="mwmbl",name="Mwmbl",search=function(q)
-    return jsonSearch("https://api.mwmbl.org/api/v2/search/?q="..q,"content")
+  {key="mwmbl",name="Mwmbl",search=function(q,deadline)
+    return jsonSearch("https://api.mwmbl.org/api/v2/search/?q="..q,"content",deadline)
   end},
   {key="ddg",name="DuckDuckGo",search=duckduckgo}
 }
@@ -490,7 +495,7 @@ local function web(q,priority,terms)
   end
   for _,provider in ipairs(order) do
     if jarvis.settings[provider.key]~=false then
-      local items=ranked(provider.search(q),terms,provider.name)
+      local items=ranked(provider.search(q,terms.deadline),terms,provider.name)
       jarvis.log("[search] "..provider.name.." results="..#items)
       if #items>0 then
         while #items>MAX_WEB_RESULTS do table.remove(items) end
@@ -507,7 +512,7 @@ local function news(q,days,terms)
   if q=="" then return {} end
   local url="https://news.google.com/rss/search?hl="..COUNTRY.."&gl="..COUNTRY:upper().."&ceid="..COUNTRY:upper()..":"..COUNTRY.."&q="..q
   if days then url=url..jarvis.urlencode(" when:"..days.."d") end
-  local rss=get(url)
+  local rss=get(url,terms.deadline)
   local items={}
   if not rss or not rss:find("<rss",1,true) then return items,"Не удалось получить ленту Google Новостей." end
   local now=jarvis.now()//1000
@@ -540,10 +545,10 @@ local function news(q,days,terms)
   return items,"За выбранный период публикаций не нашлось."
 end
 
-local function wikiPage(q,lang)
+local function wikiPage(q,lang,deadline)
   local host=lang..".wikipedia.org"
   local items={}
-  local raw=get("https://"..host.."/w/rest.php/v1/search/page?limit="..MAX_WIKI_RESULTS.."&q="..q)
+  local raw=get("https://"..host.."/w/rest.php/v1/search/page?limit="..MAX_WIKI_CANDIDATES.."&q="..q,deadline)
   if not raw then return items end
   local ok,data=pcall(jarvis.json.decode,raw)
   if not ok or type(data)~="table" or type(data.pages)~="table" then
@@ -555,18 +560,18 @@ local function wikiPage(q,lang)
       local text=clean(p.excerpt,340)
       if text~="" then items[#items+1]={title=clean(p.title,120),source=host,excerpt=text,url=type(p.key)=="string" and articleUrl("https://"..host.."/wiki/"..p.key) or nil} end
     end
-    if #items==MAX_WIKI_RESULTS then break end
+    if #items==MAX_WIKI_CANDIDATES then break end
   end
   jarvis.log("[search] Wiki results="..#items)
   return items
 end
 
-local function wiki(q,text)
+local function wiki(q,text,deadline)
   local ru=false
   for _,code in utf8.codes(text) do
     if code>=0x0400 and code<=0x052F then ru=true break end
   end
-  local items=wikiPage(q,ru and "ru" or "en")
+  local items=wikiPage(q,ru and "ru" or "en",deadline)
   if ru then
     -- Keep numbers following a Latin title, including the release year.
     local words={}
@@ -575,7 +580,7 @@ local function wiki(q,text)
     end
     if #words>0 then
       local english=table.concat(words," ")
-      local extra=wikiPage(jarvis.urlencode(english),"en")
+      local extra=wikiPage(jarvis.urlencode(english),"en",deadline)
       for i,v in ipairs(extra) do table.insert(items,math.min(2*i,#items+1),v) end
     end
   end
@@ -583,8 +588,8 @@ local function wiki(q,text)
   return items
 end
 
-local function readPage(row,terms,timeout)
-  local html=get(row.url,timeout)
+local function readPage(row,terms,timeout,deadline)
+  local html=get(row.url,deadline,timeout)
   if not html or not utf8.len(html) then return end
   html=clip(html,MAX_HTML_CHARS)
   local structured=html:match([["datePublished"%s*:%s*"([^"]+)]])
@@ -665,18 +670,20 @@ local function enrich(items,terms)
   if terms.asksDate then limit=SLOW_PAGE_LIMIT end
   local seen,attempts,read,hits={},0,0,0
   local start=jarvis.now()
+  local deadline=math.min(terms.deadline,start+PAGE_STAGE_BUDGET)
   for i,item in ipairs(items) do
-    if attempts+hits>=limit or jarvis.now()-start>=PAGE_STAGE_BUDGET then break end
+    if attempts+hits>=limit then break end
     if item.url and not seen[item.url] and not (fast and terms.future and item.caution and item.caution:find("past",1,true)) then
       seen[item.url]=true
       local page=cachedPage(item.url,terms)
       if page then
         hits=hits+1
       else
+        if deadline-jarvis.now()<MIN_TIMEOUT then break end
         attempts=attempts+1
         page={url=item.url,query=terms.query,subject=terms.subject}
         local timeout=fast and FAST_PAGE_TIMEOUT or SLOW_PAGE_TIMEOUT
-        local ok,found=pcall(readPage,page,terms,timeout)
+        local ok,found=pcall(readPage,page,terms,timeout,deadline)
         if ok and found then
           page.expires=jarvis.now()+PAGE_CACHE_TTL
           if #pageCache>=PAGE_CACHE_SIZE then table.remove(pageCache,1) end
@@ -730,6 +737,7 @@ local function search(a)
   end
   local subject=type(a.subject)=="string" and #a.subject<=#text and a.subject or ""
   local terms=queryTerms(text,subject)
+  terms.deadline=started+TOTAL_SEARCH_BUDGET
   terms.reserves={}
   terms.query=q
   terms.subject=subject
@@ -744,7 +752,7 @@ local function search(a)
   local newsFirst=priority=="Google Новости"
   local function addWiki()
     if jarvis.settings.wiki~=false then
-      append("Wiki",ranked(wiki(q,text),terms,"Wiki"),MAX_WIKI_RESULTS)
+      append("Wiki",ranked(wiki(q,text,terms.deadline),terms,"Wiki"),MAX_WIKI_RESULTS)
     end
   end
   local function addNews()
@@ -752,14 +760,11 @@ local function search(a)
       append("Google Новости",news(q,days,terms),MAX_NEWS_RESULTS)
     end
   end
-  -- Web providers never run first when the priority source is Google Новости; for
-  -- Википедия they still run when wiki is disabled or found nothing.
-  local webFirst=not newsFirst
   if days then
     addNews()
   else
     if wikiFirst then addWiki() elseif newsFirst then addNews() end
-    if #items==0 and webFirst then
+    if #items==0 then
       local label,rows=web(q,priority,terms)
       append(label,rows,MAX_WEB_RESULTS)
     end
