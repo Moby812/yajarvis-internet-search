@@ -1,6 +1,6 @@
 -- Offline fixtures. No network or personal credentials needed.
 local calls,logs,mode={},{},"default"
-local settings={read_pages=false,wiki=true,news=true,ddg=false,freeserp=false,mwmbl=false}
+local settings={mode="Быстрый",specialized=false,read_pages=false,wiki=true,news=true,ddg=false,freeserp=false,mwmbl=false}
 local now,storage=1797087600000,{}
 -- Routing fixtures echo the requested topic. Relevance tests below use fixed results.
 local fixtureTitle
@@ -12,7 +12,17 @@ local feed=[[<rss><item><title>A &amp; B - Example</title><pubDate>Sat, 12 Dec 2
 jarvis={
   settings=settings, now=function() return now end,
   store={get=function(k) return storage[k] end,set=function(k,v) storage[k]=v end},
-  status=function() end, norm=function(s) return (s:gsub("Ё","Е"):gsub("ё","е"):gsub("[A-Z]",string.lower):gsub("%s+"," "):gsub("^%s*(.-)%s*$","%1")) end,
+  status=function() end,
+  norm=function(s)
+    local result={}
+    for _,code in utf8.codes(s) do
+      if code>=0x410 and code<=0x42f then code=code+32 end
+      if code==0x401 or code==0x451 then code=0x435 end
+      local c=utf8.char(code)
+      result[#result+1]=(c:match("%w") or code>=0x430 and code<=0x44f) and c:lower() or " "
+    end
+    return (table.concat(result):gsub("%s+"," "):gsub("^%s*(.-)%s*$","%1"))
+  end,
   log=function(msg) logs[#logs+1]=msg end,
   urlencode=function(s) return (s:gsub("[^A-Za-z0-9%-_%.~]",function(c) return string.format("%%%02X",c:byte()) end)) end,
   fetch=function(url,opts)
@@ -205,11 +215,11 @@ logs,calls={},{}
 now=now+5000
 jarvis.json.decode=function(body)
   if body=="free" then return {results={{
-    url="https://example.org/fan",title="Announcements - Fan Art Competition Highlights #2 - Forum - Path of Exile",
+    url="https://pathofexile.com/forum/fan",title="Announcements - Fan Art Competition Highlights #2 - Forum - Path of Exile",
     snippet="Our Fan Art competition, themed around the latest expansions in Path of Exile 1 and Path of Exile 2, is in full swing!"
   }}} end
   if body=="mwmbl" then return {results={{
-    url="https://example.org/notes",title="Path of Exile Patch Notes",content="Version details"
+    url="https://pathofexile.com/forum/notes",title="Path of Exile Patch Notes",content="Version details"
   }}} end
   return originalDecode(body)
 end
@@ -475,4 +485,146 @@ jarvis.fetch=function(url,opts)
 end
 check("Cosmos timeline","Cosmos")
 assert(#pageTimeouts==1 and pageTimeouts[1]==1300)
+-- 1.0: exercise the default mode with deterministic provider and page responses.
+do
+  local cfg={wiki=false,news=false,ddg=false,read_pages=false}
+  jarvis.settings=cfg
+  local pages,results,requests,seenRows
+  jarvis.json.encode=function(rows) seenRows=rows return "results" end
+  jarvis.json.decode=function(body)
+    if body=="broken" then error("bad JSON") end
+    return results[body]
+  end
+  jarvis.fetch=function(url,opts)
+    requests[#requests+1]=url
+    local host=url:match("^https://([^/]+)")
+    if pages[host]=="timeout" then error("timeout") end
+    return {ok=true,status=200,body=pages[host] or host}
+  end
+  local search=dofile("main.lua").tools[1].handler
+  local function reset()
+    now=now+6000
+    pages,results,requests,seenRows={},{},{},{}
+    results["freeserp.ai"]={results={}}
+    results["api.mwmbl.org"]={results={}}
+  end
+  local function hit(host,title,excerpt)
+    local c=candidate(title,excerpt)
+    c.url="https://"..host.."/article"
+    return c
+  end
+  local function lookup(query,subject,alt)
+    return search({query=query,subject=subject,alternate=alt})
+  end
+  for _,case in ipairs({
+    {"москва метро история","история москвы"},
+    {"москва метро история","москва метро часы работы"},
+    {"ошибка 503 nginx","ошибка 404 nginx"},
+    {"олимпиада 2026 расписание","олимпиада 2024 расписание"},
+    {"Python 3.12 release","Python 3.11 release"},
+    {"айфон шестнадцать цена","iphone 15 цена"},
+    {"atlas report site:example.org","atlas report"}
+  }) do
+    reset()
+    results["freeserp.ai"].results={hit("example.org.fake.com",case[2],"wrong")}
+    assert(lookup(case[1]):find("не удалось"),case[1])
+  end
+  reset()
+  results["freeserp.ai"].results={hit("a.org","atlas report","one")}
+  results["api.mwmbl.org"].results={hit("a.org","atlas report","repeated"),hit("b.org","atlas report","two")}
+  lookup("atlas report")
+  assert(#requests==2 and #seenRows==2 and seenRows[2].source=="b.org")
+  lookup("atlas report")
+  assert(#requests==2)
+  now=now+1000
+  seenRows={}
+  cfg.mwmbl=false
+  lookup("atlas report")
+  assert(#seenRows==1 and seenRows[1].source=="a.org")
+  cfg.mwmbl=true
+  reset()
+  results["freeserp.ai"].results={hit("a.org","nova report","one"),hit("b.org","nova report","two")}
+  lookup("nova report")
+  assert(#requests==1 and #seenRows==2)
+  cfg.mode="Глубокий"
+  reset()
+  results["freeserp.ai"].results={hit("a.org","nova report","one"),hit("b.org","nova report","two")}
+  lookup("nova report")
+  assert(#requests==2)
+  cfg.mode=nil
+  reset()
+  results["api.mwmbl.org"].results={hit("example.org","Sonic 4 release date","premiere")}
+  lookup("соник 4 дата выхода site:example.org","соник 4","Sonic 4 release date")
+  assert(requestTitle(requests[2])=="Sonic 4 release date site:example.org" and seenRows[1].alternative)
+  reset()
+  results["api.mwmbl.org"].results={hit("a.org","gagarin полет","cosmos")}
+  lookup("гагарин полет","гагарин")
+  assert(requestTitle(requests[2])=="gagarin полет" and seenRows[1].excerpt=="cosmos")
+  reset()
+  lookup("как работает музей","музей")
+  assert(requestTitle(requests[2])=="работает музей")
+  cfg.read_pages=true
+  for i,block in ipairs({
+    "<p>цена доставки 2026 года</p>",
+    "<table><tr><td>iphone 16</td><td>цена 500</td></tr></table>",
+    "<li>iphone 16 цена 500</li>",
+    "<p>iphone 16</p><p>цена 500</p>",
+    '<script type="application/ld+json">product</script>'
+  }) do
+    reset()
+    results.product={name="iphone 16",offers={price=500,priceCurrency="RUB"}}
+    results["freeserp.ai"].results={hit("phone.org","iphone 16 цена","phone")}
+    pages["phone.org"]=block
+    now=now+910000
+    lookup("iphone 16 цена","iphone 16")
+    if i==1 then assert(not seenRows[1].paragraph)
+    else assert(seenRows[1].paragraph:find("500"),i) end
+  end
+  cfg.read_pages=false
+  reset()
+  results["api.github.com"]={tag_name="v2.0",published_at="2026-12-10"}
+  lookup("github user/repo релиз")
+  assert(#requests==1 and seenRows[1].excerpt:find("v2.0",1,true))
+  reset()
+  results["api.coingecko.com"]={bitcoin={usd=123,last_updated_at=now//1000}}
+  lookup("курс биткоина")
+  assert(#requests==1 and seenRows[1].excerpt:find("123 USD"))
+  reset()
+  results["www.cbr-xml-daily.ru"]={Date="2026-12-12",Valute={USD={Nominal=1,Value=80}}}
+  lookup("курс доллара")
+  assert(#requests==1 and seenRows[1].excerpt:find("80 RUB"))
+  reset()
+  results["store.steampowered.com"]={items={{name="Portal 2",type="app",id=620,price={currency="RUB",final=8900}}}}
+  lookup("Portal 2 цена steam","Portal 2")
+  assert(#requests==1 and seenRows[1].excerpt:find("89.00 RUB",1,true))
+  reset()
+  results["api.tvmaze.com"]={name="Sherlock",premiered="2010-07-25",status="Ended"}
+  lookup("Sherlock сериал","Sherlock")
+  assert(seenRows[1].excerpt:find("25.07.2010",1,true))
+  reset()
+  results["www.wikidata.org"]={search={{label="Interstellar",description="2014 film",id="Q123"}}}
+  lookup("Interstellar фильм","Interstellar")
+  assert(seenRows[1].excerpt:find("2014 film"))
+  for i,body in ipairs({"timeout","broken","empty"}) do
+    reset()
+    pages["api.github.com"]=body
+    results["freeserp.ai"].results={hit("a.org","github test/repo"..i.." релиз","web")}
+    lookup("github test/repo"..i.." релиз")
+    assert(seenRows[1].excerpt=="web")
+  end
+  reset()
+  reset()
+  results["freeserp.ai"].results={hit("a.org","atlas opening date","2027-01-02"),hit("b.org","atlas opening date","2027-01-03")}
+  assert(lookup("atlas opening date"):find("Даты расходятся") and #requests==2)
+  reset()
+  lookup("github user/repo релиз site:github.com")
+  assert(requests[1]:find("freeserp.ai",1,true))
+  reset()
+  lookup("atlas 2026 report",nil,"atlas 2024 report")
+  assert(requestTitle(requests[2])=="atlas 2026 report")
+  reset()
+  cfg.specialized=false
+  lookup("курс евро")
+  assert(requests[1]:find("freeserp.ai",1,true))
+end
 print("OK")
